@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12171d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Vehicle telemetry</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Telemetry">
+<style>
+  :root{
+    --bg:#eef0f3; --panel:#ffffff; --ink:#16202a; --muted:#5b6773; --line:#d6dce2;
+    --track:#e1e6eb; --arc:#c47a08; --ok:#1c8556; --bad:#c0392b; --warn:#a56a0a;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#12171d; --panel:#1a2129; --ink:#e8edf2; --muted:#93a0ad; --line:#2b3540;
+      --track:#2a333d; --arc:#f0a73a; --ok:#4cc38a; --bad:#ef6a5b; --warn:#f0b650;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    max-width: 1100px; margin: 0 auto;
+  }
+  header{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px}
+  h1{font-size:20px; font-weight:600; margin:0}
+  .pills{display:flex; flex-wrap:wrap; gap:8px}
+  .pill{display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted);
+        background:var(--panel); border:1px solid var(--line); border-radius:999px; padding:5px 12px}
+  .dot{width:8px; height:8px; border-radius:50%; background:var(--muted)}
+  .pill.ok .dot{background:var(--ok)} .pill.bad .dot{background:var(--bad)}
+  .pill.ok{color:var(--ink)} .pill.bad{color:var(--ink)}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px}
+  .card h2{font-size:14px; font-weight:500; color:var(--muted); margin:0 0 6px}
+  .primary{display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px}
+  .secondary{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:12px}
+  svg.g{width:100%; height:auto; display:block}
+  .track{fill:none; stroke:var(--track); stroke-width:11; stroke-linecap:round}
+  .val{fill:none; stroke:var(--arc); stroke-width:11; stroke-linecap:round; transition:stroke-dasharray .5s ease}
+  .val.warn{stroke:var(--bad)}
+  .num{fill:var(--ink); font-size:27px; font-weight:600; text-anchor:middle}
+  .primary .num{font-size:30px}
+  .unit{font-size:13px; color:var(--muted); text-align:center; margin-top:-2px}
+  .cabin{display:flex; flex-wrap:wrap; gap:20px; align-items:center; justify-content:space-between}
+  .reads{display:flex; gap:32px}
+  .big{font-size:38px; font-weight:600; line-height:1.1}
+  .big small{font-size:16px; font-weight:400; color:var(--muted); margin-left:2px}
+  .lbl{font-size:13px; color:var(--muted)}
+  button{
+    font:inherit; font-weight:600; font-size:15px; padding:12px 20px; border-radius:10px; cursor:pointer;
+    background:var(--arc); color:#14100a; border:0; min-height:44px;
+  }
+  button:disabled{opacity:.55; cursor:default}
+  button:focus-visible{outline:3px solid var(--ink); outline-offset:2px}
+  #dhtMsg{font-size:13px; color:var(--muted); margin-top:8px; min-height:1.2em}
+  footer{font-size:12px; color:var(--muted); margin-top:16px}
+  @media (max-width:420px){ .reads{gap:20px} .big{font-size:32px} }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Vehicle telemetry</h1>
+  <div class="pills">
+    <div class="pill" id="pBroker"><span class="dot"></span>Broker</div>
+    <div class="pill" id="pGate"><span class="dot"></span>Gateway</div>
+    <div class="pill" id="pCan"><span class="dot"></span>CAN bus</div>
+  </div>
+</header>
+
+<section class="primary" id="primary"></section>
+<section class="secondary" id="secondary"></section>
+
+<section class="card">
+  <h2>Cabin sensor (DHT11)</h2>
+  <div class="cabin">
+    <div class="reads">
+      <div><div class="big"><span id="dhtT">--</span><small>&deg;C</small></div><div class="lbl">Temperature</div></div>
+      <div><div class="big"><span id="dhtH">--</span><small>%</small></div><div class="lbl">Humidity</div></div>
+    </div>
+    <div>
+      <button id="dhtBtn" disabled>Read DHT11</button>
+      <div id="dhtMsg">Connecting...</div>
+    </div>
+  </div>
+</section>
+
+<footer id="foot">Waiting for data...</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+  // ---------- Settings ----------
+  const BASE   = 'bayoovProjSTM32';                 // Same prefix as the Python script
+  const BROKER = 'wss://broker.hivemq.com:8884/mqtt'; // HiveMQ public broker, MQTT over secure WebSocket
+  const STALE_MS = 5000;                            // No data for 5 s = "stale"
+
+  // ---------- Gauges: key matches the field name in the /all JSON ----------
+  const GAUGES = {
+    rpm:     {label:'Engine speed',  unit:'rpm',  min:0,   max:7000, dec:0, primary:true},
+    speed:   {label:'Vehicle speed', unit:'km/h', min:0,   max:220,  dec:0, primary:true},
+    coolant: {label:'Coolant',       unit:'\u00B0C', min:0, max:130, dec:0, warnAbove:105},
+    fuel:    {label:'Fuel',          unit:'%',    min:0,   max:100,  dec:0, warnBelow:15},
+    battery: {label:'Battery',       unit:'V',    min:10,  max:15,   dec:1, warnBelow:11.8, warnAbove:14.8},
+    outside: {label:'Outside',       unit:'\u00B0C', min:-20, max:50, dec:0}
+  };
+
+  // Build the gauge cards (an arc of 100 units: the "value" arc is shortened with stroke-dasharray)
+  for (const [key, g] of Object.entries(GAUGES)) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<h2>' + g.label + '</h2>' +
+      '<svg class="g" viewBox="0 0 160 100" role="img" aria-label="' + g.label + '">' +
+      '<path class="track" pathLength="100" d="M 15 85 A 65 65 0 0 1 145 85"/>' +
+      '<path class="val" id="arc-' + key + '" pathLength="100" stroke-dasharray="0 100" d="M 15 85 A 65 65 0 0 1 145 85"/>' +
+      '<text class="num" id="num-' + key + '" x="80" y="78">--</text></svg>' +
+      '<div class="unit">' + g.unit + '</div>';
+    document.getElementById(g.primary ? 'primary' : 'secondary').appendChild(card);
+  }
+
+  function setGauge(key, value) {
+    const g = GAUGES[key];
+    const f = Math.max(0, Math.min(1, (value - g.min) / (g.max - g.min)));
+    const arc = document.getElementById('arc-' + key);
+    arc.setAttribute('stroke-dasharray', (f * 100) + ' 100');
+    const warn = (g.warnAbove !== undefined && value > g.warnAbove) ||
+                 (g.warnBelow !== undefined && value < g.warnBelow);
+    arc.classList.toggle('warn', warn);                      // Red arc when out of the normal range
+    document.getElementById('num-' + key).textContent = Number(value).toFixed(g.dec);
+  }
+
+  // ---------- Status pills ----------
+  function pill(id, state) {                                  // state: 'ok', 'bad' or '' (unknown)
+    const el = document.getElementById(id);
+    el.classList.toggle('ok', state === 'ok');
+    el.classList.toggle('bad', state === 'bad');
+  }
+
+  let lastAll = 0, canFlag = 0, gatewayOnline = null;
+  function refreshCanPill() {
+    const fresh = (Date.now() - lastAll) < STALE_MS;
+    pill('pCan', (fresh && canFlag === 1) ? 'ok' : (lastAll ? 'bad' : ''));
+    document.getElementById('pCan').lastChild.textContent =
+      fresh ? (canFlag === 1 ? 'CAN bus' : 'CAN bus: frames missing') : 'CAN bus: no data';
+  }
+  setInterval(refreshCanPill, 1000);
+
+  // ---------- MQTT ----------
+  const client = mqtt.connect(BROKER, {
+    clientId: 'bayoov-dash-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 2000
+  });
+
+  const btn = document.getElementById('dhtBtn');
+  const msgEl = document.getElementById('dhtMsg');
+  let waiting = false, tsBefore = null, lastDhtTs = null, waitTimer = null;
+
+  client.on('connect', () => {
+    pill('pBroker', 'ok');
+    btn.disabled = waiting;
+    if (!waiting) msgEl.textContent = 'Press the button to read the sensor.';
+    client.subscribe([BASE + '/all', BASE + '/status/online', BASE + '/dht/all']);
+  });
+  client.on('close',     () => { pill('pBroker', 'bad'); btn.disabled = true; msgEl.textContent = 'Broker disconnected, retrying...'; });
+  client.on('reconnect', () => { pill('pBroker', ''); });
+
+  client.on('message', (topic, payload) => {
+    const text = payload.toString();
+
+    if (topic === BASE + '/all') {                      // Periodic car values
+      let d; try { d = JSON.parse(text); } catch (e) { return; }
+      for (const key of Object.keys(GAUGES)) if (typeof d[key] === 'number') setGauge(key, d[key]);
+      canFlag = d.can_ok; lastAll = Date.now(); refreshCanPill();
+      document.getElementById('foot').textContent =
+        'Last update ' + new Date().toLocaleTimeString() + '  |  frames per ID: ' + d.frames.join(' / ');
+    }
+    else if (topic === BASE + '/status/online') {       // Gateway (Raspberry) alive or not
+      gatewayOnline = (text === 'online');
+      pill('pGate', gatewayOnline ? 'ok' : 'bad');
+    }
+    else if (topic === BASE + '/dht/all') {             // DHT11 answer (the stored one on connection, then live ones)
+      let d; try { d = JSON.parse(text); } catch (e) { return; }
+      const ok = d.status === 0;
+      document.getElementById('dhtT').textContent = ok ? d.temperature : '--';
+      document.getElementById('dhtH').textContent = ok ? d.humidity : '--';
+      lastDhtTs = d.ts;
+      const when = new Date(d.ts).toLocaleTimeString();
+      const reason = ok ? 'Read at ' + when
+                   : d.status === 1 ? 'The sensor did not answer. Check its wiring.'
+                   : 'Corrupted data (checksum error). Try again.';
+      if (waiting && d.ts !== tsBefore) {               // This is the answer to OUR request
+        clearTimeout(waitTimer); waiting = false; btn.disabled = false;
+      }
+      if (!waiting) msgEl.textContent = reason;
+    }
+  });
+
+  btn.addEventListener('click', () => {
+    if (!client.connected || waiting) return;
+    waiting = true; tsBefore = lastDhtTs; btn.disabled = true;
+    msgEl.textContent = 'Waiting for the sensor...';
+    client.publish(BASE + '/cmd/dht', '1', {retain: false});   // The Pi forwards it to the F746 -> CAN -> F407
+    waitTimer = setTimeout(() => {
+      waiting = false; btn.disabled = !client.connected;
+      msgEl.textContent = 'No answer. Check that the Pi script and the boards are running.';
+    }, 6000);
+  });
+</script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
+</script>
+</body>
+</html>
